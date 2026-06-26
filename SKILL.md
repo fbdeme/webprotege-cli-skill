@@ -1,8 +1,8 @@
 ---
 name: webprotege-cli
-description: "Drive a self-hosted WebProtégé (2019 monolithic image, 4.0.0-beta-3) from the command line / from agents, and edit OWL ontologies safely. Two halves: `wp` (Node + Playwright headless browser — signup/login/list/create-from-file/export/apply-edits) because the 2019 image has NO REST API (everything is GWT-RPC + CHAP behind the app's own JS), and `onto` (Python rdflib+owlready2 — structured, validated delta edits: add class/property/individual/annotation/disjoint/characteristic/inverse, remove, validate --reason, SPARQL query) that REFUSES to reference undeclared entities (anti-hallucination) and preserves the ontology IRI. The intended loop is hybrid: keep a canonical ontology file in git, edit it with `onto`, and `wp apply-edits` it back into the live project. Triggers on: drive/control WebProtégé from CLI or agent, create/list/export a WebProtégé project programmatically, upload an OWL/RDF file to WebProtégé, apply external edits / push ontology changes to WebProtégé, edit an ontology without LLM hallucination, add OWL axioms (disjointWith / AllDisjointClasses / functional / inverse / symmetric / transitive) to an ontology, validate/reason over an ontology, run SPARQL on a .ttl, WebProtégé 조종/자동화, 온톨로지 안전 편집(할루시네이션 없이), 공리 추가, WebProtégé 프로젝트 생성/목록/내보내기, apply-edits."
+description: "Drive a self-hosted WebProtégé (2019 monolithic image, 4.0.0-beta-3) from the command line / from agents, and edit OWL ontologies safely. Two halves: `wp` (Node + Playwright headless browser — signup/login/list/create-from-file/export/apply-edits) because the 2019 image has NO REST API (everything is GWT-RPC + CHAP behind the app's own JS), and `onto` (Python rdflib+owlready2 — structured, validated delta edits: add class/property/individual/annotation/disjoint/characteristic/inverse, remove, validate --reason, SPARQL query, and `diff` a structural round-trip differential) that REFUSES to reference undeclared entities (anti-hallucination) and preserves the ontology IRI. The intended loop is hybrid: keep a canonical ontology file in git, edit it with `onto`, and `wp apply-edits` it back into the live project. The WebProtégé boundary is lossy by design (it silently mangles `@`-literals and drops RDF reification), so verify any round-trip with `onto diff`. Triggers on: drive/control WebProtégé from CLI or agent, create/list/export a WebProtégé project programmatically, upload an OWL/RDF file to WebProtégé, apply external edits / push ontology changes to WebProtégé, edit an ontology without LLM hallucination, add OWL axioms (disjointWith / AllDisjointClasses / functional / inverse / symmetric / transitive) to an ontology, validate/reason over an ontology, run SPARQL on a .ttl, verify a round-trip / detect silent ontology data loss with onto diff, WebProtégé 조종/자동화, 온톨로지 안전 편집(할루시네이션 없이), 공리 추가, 라운드트립 손실 검증(onto diff), WebProtégé 프로젝트 생성/목록/내보내기, apply-edits."
 metadata:
-  version: "1.0"
+  version: "1.1"
   status: active
 ---
 
@@ -93,6 +93,7 @@ onto remove        FILE --iri :Pump            # remove the entity + every tripl
 onto remove-subclass FILE --child :Pump --parent :Device
 onto validate      FILE [--reason]             # parse + structural checks (+ reasoner consistency)
 onto query         FILE "SELECT … WHERE { … }" [--json]
+onto diff          FILE OTHER                  # structural round-trip diff: what OTHER loses/adds vs FILE (exit 1 on loss)
 ```
 IRIs accept full `http(s)://…`, prefixed names bound in the file (`rdfs:comment`, `ex:Foo`), or
 `:Name` / `Name` against the default namespace. Every `add-*` that references another entity
@@ -109,10 +110,23 @@ wp   apply-edits     my-kb -f "$F" -m "add Pump, mark Pump/Valve/Tank disjoint"
 ```
 Edit the file you control, validate, then **push** to WebProtégé for viewing/collaboration.
 
+## Verify a round-trip (`onto diff`)
+The WebProtégé boundary is **lossy by design** (RDF↔OWL is not 1:1) and the losses are *silent* —
+the export still parses and the counts look healthy. Never trust it on counts alone; diff it:
+```bash
+wp export my-kb -F Turtle -o rt.zip && unzip -o rt.zip -d rt
+onto diff "$F" "$(find rt -name '*.ttl')"   # exit 1 + report if WebProtégé dropped anything
+```
+`onto diff` compares bnode-free triples exactly, blank-node structures (reification/lists/
+restrictions) by per-predicate count, and explicitly flags dropped RDF reification. This is what
+makes the two known-lossy cases (below) impossible to miss — and guards *unknown* losses too.
+
 ## Gotchas (hard-won — see the repo's `docs/` for evidence)
 | symptom / rule | detail |
 |---|---|
-| **Keep a canonical file as the source of truth; don't edit a fresh `wp export`** | WebProtégé's export mangles any literal containing `@` (e.g. emails → `"user"@dept.edu`, an invalid dotted language tag). `onto` repairs the simple case on load, but building edits *on* an export can corrupt those values. Edit a git-controlled file and `apply-edits` it instead. |
+| **Keep a canonical file as the source of truth; don't edit a fresh `wp export`** | WebProtégé's export mangles any literal containing `@` (e.g. emails → `"user"@dept.edu`, an invalid dotted language tag). `onto`'s load sanitizer repairs these (bare **and** embedded mid-text), but building edits *on* an export is still the wrong path — see the reification row. Edit a git-controlled file and `apply-edits` it instead. |
+| **WebProtégé silently drops RDF reification (provenance)** | OWLAPI doesn't model RDF reification, so on a round-trip it keeps a `rdf:Statement` node's annotations but discards `rdf:subject/predicate/object` — orphaning the provenance. **Silent**: no error, healthy counts, clean parse. `onto info`/`validate` warn when a file uses reification; `onto diff` flags the actual loss. The OWL-2-native `owl:Axiom` annotation survives where `rdf:Statement` does not. |
+| **Verify any round-trip with `onto diff`** | The boundary is lossy by design and the losses are invisible to counts/parsing. `onto diff <canonical> <export>` structurally compares the two and **exits 1 if anything in the canonical is missing from the export** — the only reliable check that a push/export didn't drop data. |
 | **`apply-edits` did nothing (`~0 changes`)** | The uploaded ontology's **Ontology IRI must match the project's**, or WebProtégé silently applies 0 changes. `onto` never changes the IRI, so editing the exported/canonical file keeps it aligned. `apply-edits` now warns when 0 changes apply. |
 | **`apply-edits` change count looks small** | WebProtégé diffs by **OWL axiom**, not by RDF triple — adding `AllDisjointClasses` + 2 characteristics shows as 3 changes, not ~30 triples. Axioms (incl. bnode-based `AllDisjointClasses`) and property characteristics round-trip correctly. |
 | **`validate --reason` and odd datatypes** | HermiT only supports the OWL 2 datatype map; a literal typed `xsd:gYear` etc. would abort it. `onto` auto-relaxes the offending datatype to an opaque string *for the reasoning pass only* (your file is untouched) and reports what it relaxed. Needs Java on PATH. |

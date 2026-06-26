@@ -50,7 +50,9 @@ node "$WP_CLI/src/cli.js" projects
 ## Pitfalls baked into the guidance
 | Pitfall | Rule |
 |---|---|
-| Export corrupts emails (`"user"@dept.edu`) | Edit a **canonical git file**, not a fresh `wp export`; push with `apply-edits`. |
+| Export corrupts emails (`"user"@dept.edu`) | Edit a **canonical git file**, not a fresh `wp export`; push with `apply-edits`. (`onto`'s sanitizer repairs bare + embedded emails on load, but the canonical route avoids it.) |
+| **Export silently drops RDF reification** | OWLAPI doesn't model `rdf:Statement` reification, so a round-trip strips `rdf:subject/predicate/object` and orphans provenance — no error, healthy counts. `onto info`/`validate` warn; `onto diff` flags the loss. |
+| Can't tell if a round-trip lost data | Run `onto diff <canonical> <export>` — structural diff, **exits 1 if anything is missing**. The boundary is lossy by design; never trust it on counts alone. |
 | `apply-edits` applies 0 changes silently | The uploaded file's **ontology IRI must match** the project's. `onto` preserves it. |
 | `validate --reason` aborts on `xsd:gYear` etc. | `onto` auto-relaxes unsupported datatypes for the reasoning pass (needs Java). |
 | `wp` selectors break | Pinned to WebProtégé `4.0.0-beta-3`; pin the image. |
